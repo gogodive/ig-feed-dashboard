@@ -4,3 +4,4 @@ __pycache__/
 site/
 .env
 .DS_Store
+run_status.json

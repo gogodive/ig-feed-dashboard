@@ -2,7 +2,7 @@ name: daily-feed
 
 on:
   schedule:
-    - cron: "37 19 * * *"  # 19:37 UTC = 04:37 KST — 정각 혼잡 회피, 지연돼도 출근 전 완료
+    - cron: "37 17 * * *"  # 17:37 UTC = 02:37 KST — 정각 혼잡 회피 + GitHub 지연(최대 수 시간) 감안
   workflow_dispatch:
 
 permissions:
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -32,7 +32,6 @@ jobs:
       - name: Collect and render
         env:
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
-          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
         run: python -m src.main
 
       - name: Commit updated data
@@ -52,3 +51,21 @@ jobs:
 
       - id: deployment
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      # GitHub 쪽 일시 오류(아티팩트 조회 실패)로 배포가 종종 실패해 1분 뒤 한 번 더 시도
+      - name: Wait before retry
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+
+      - id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+      # 배포 결과까지 반영해 노션 허브 콜아웃에 기록 (앞 단계가 실패해도 실행)
+      - name: Report status to Notion
+        if: ${{ !cancelled() }}
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          DEPLOY_OK: ${{ steps.deployment.outcome == 'success' || steps.deployment_retry.outcome == 'success' }}
+        run: python -m src.notion_status

@@ -103,3 +103,34 @@ def test_update_callout_returns_false_on_api_error(monkeypatch):
     monkeypatch.setattr("src.notion_status.requests.get",
                         lambda *a, **k: Resp())
     assert update_callout("tok", "page-id", "✅", "정상") is False
+
+
+from src.notion_status import resolve_status
+
+
+def test_resolve_status_deploy_ok_keeps_collect_status():
+    status = {"icon": "✅", "text": "2026-11-22 08:54 갱신 완료 · 7개 계정 · 게시물 775개"}
+    assert resolve_status(status, True, NOW) == (status["icon"], status["text"])
+
+
+def test_resolve_status_deploy_failed_downgrades_success():
+    status = {"icon": "✅", "text": "2026-11-22 08:54 갱신 완료 · 7개 계정 · 게시물 775개"}
+    icon, text = resolve_status(status, False, NOW)
+    assert icon == "⚠️"
+    assert "갱신 완료" not in text      # 화면이 안 바뀌었는데 '갱신 완료'라고 하면 안 됨
+    assert "수집 완료" in text
+    assert "배포 실패" in text
+
+
+def test_resolve_status_deploy_failed_keeps_total_failure_icon():
+    status = {"icon": "🚨", "text": "2026-11-22 08:54 갱신 실패 · 0/7개 계정"}
+    icon, text = resolve_status(status, False, NOW)
+    assert icon == "🚨"
+    assert "배포 실패" in text
+
+
+def test_resolve_status_missing_file_means_collect_crashed():
+    icon, text = resolve_status(None, False, NOW)
+    assert icon == "🚨"
+    assert "2026-07-14 07:00" in text
+    assert "수집 단계" in text

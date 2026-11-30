@@ -1,12 +1,18 @@
 """노션 허브 페이지 최상단 콜아웃에 마지막 실행 상태를 기록한다.
 
+배포가 끝난 뒤 워크플로 마지막 단계에서 `python -m src.notion_status` 로 실행된다.
+수집 단계가 남긴 run_status.json 과 배포 결과(DEPLOY_OK)를 합쳐 기록한다.
 실패해도 수집·배포를 막지 않는다(부가 기능). 토큰이 없으면 조용히 건너뛴다.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import requests
 
@@ -16,6 +22,8 @@ KST = timezone(timedelta(hours=9))
 API = "https://api.notion.com/v1"
 NOTION_VERSION = "2022-06-28"
 TIMEOUT = 20
+ROOT = Path(__file__).parent.parent
+STATUS_FILE = ROOT / "run_status.json"
 
 
 def build_status(accounts: list[dict], generated_at: datetime) -> tuple[str, str]:
@@ -47,6 +55,24 @@ def build_status(accounts: list[dict], generated_at: datetime) -> tuple[str, str
     names = ", ".join(failed)
     return "⚠️", (f"{stamp} 갱신 · {len(ok)}/{total}개 계정 성공 "
                   f"— 실패: {names} (해당 계정은 이전 데이터)")
+
+
+def resolve_status(status: dict | None, deploy_ok: bool,
+                   now: datetime) -> tuple[str, str]:
+    """수집 결과(status)에 배포 결과를 반영한 최종 (아이콘, 문장).
+
+    status 가 없으면 수집 단계 자체가 중단된 것으로 본다.
+    """
+    if status is None:
+        stamp = now.astimezone(KST).strftime("%Y-%m-%d %H:%M")
+        return "🚨", f"{stamp} 실행 실패 — 수집 단계에서 중단 (화면은 이전 데이터)"
+    icon, text = status["icon"], status["text"]
+    if deploy_ok:
+        return icon, text
+    # 화면이 바뀌지 않았으므로 '갱신 완료'라고 쓰지 않는다
+    text = text.replace("갱신 완료", "수집 완료")
+    return ("🚨" if icon == "🚨" else "⚠️"), (
+        f"{text} · 대시보드 배포 실패 — 화면은 이전 데이터, 다음 실행 때 자동 복구")
 
 
 def update_callout(token: str, page_id: str, icon: str, text: str) -> bool:
@@ -82,3 +108,28 @@ def update_callout(token: str, page_id: str, icon: str, text: str) -> bool:
     except requests.RequestException:
         log.exception("노션 상태 기록 중 네트워크 오류")
         return False
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from src.collect import load_config
+
+    status = None
+    if STATUS_FILE.exists():
+        status = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+    deploy_ok = os.environ.get("DEPLOY_OK") == "true"
+    icon, text = resolve_status(status, deploy_ok, datetime.now(KST))
+    print(f"최종 상태: {icon} {text}")
+
+    token = os.environ.get("NOTION_TOKEN")
+    page_id = load_config(ROOT / "config.yaml").get("notion", {}).get("hub_page_id")
+    if not (token and page_id):
+        print("NOTION_TOKEN 또는 hub_page_id 없음 — 노션 상태 기록 건너뜀")
+    elif update_callout(token, page_id, icon, text):
+        print("노션 상태 콜아웃 갱신 완료")
+    return 0  # 부가 기능 — 워크플로를 실패시키지 않는다
+
+
+if __name__ == "__main__":
+    sys.exit(main())
